@@ -1,6 +1,7 @@
-// Offline support. App files are served from cache and refreshed in the background;
-// practice-exam files are fetched fresh when online.
-const VERSION = 'medvault-v2';
+// Offline support.
+// Online: always fetch the newest app files (so updates arrive in one go, never half old/half new).
+// Offline or very slow network: fall back to the saved copies.
+const VERSION = 'medvault-v3';
 const SHELL = [
   './',
   'index.html',
@@ -19,9 +20,16 @@ const SHELL = [
   'icons/icon-512.png',
   'icons/apple-touch-icon.png',
 ];
+// Files that never change between versions: serve straight from the saved copy.
+const STATIC = /\/(vendor|icons)\//;
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's own HTTP cache so a new version never saves old files.
+  e.waitUntil(
+    caches.open(VERSION)
+      .then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (e) => {
@@ -32,45 +40,38 @@ self.addEventListener('activate', (e) => {
   );
 });
 
+function networkFirst(url, key, timeoutMs = 4000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (res) => { if (!settled && res) { settled = true; resolve(res); } };
+    const fromCache = () => caches.match(key, { ignoreSearch: true });
+    const timer = setTimeout(() => fromCache().then(finish), timeoutMs);
+    fetch(url, { cache: 'no-cache' })
+      .then((res) => {
+        clearTimeout(timer);
+        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(key, copy)); }
+        finish(res);
+      })
+      .catch(() => {
+        clearTimeout(timer);
+        fromCache().then((c) => { if (!settled) { settled = true; resolve(c || Response.error()); } });
+      });
+  });
+}
+
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
 
-  // Exams: network first, fall back to cache when offline.
-  if (url.pathname.includes('/exams/')) {
-    e.respondWith(
-      fetch(req).then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
-        return res;
-      }).catch(() => caches.match(req, { ignoreSearch: true })),
-    );
-    return;
-  }
-
-  // Page loads always get the app shell.
   if (req.mode === 'navigate') {
-    e.respondWith(
-      caches.match('index.html').then((cached) => {
-        const net = fetch(req).then((res) => {
-          if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put('index.html', copy)); }
-          return res;
-        }).catch(() => cached);
-        return cached || net;
-      }),
-    );
+    e.respondWith(networkFirst(url.href, 'index.html'));
     return;
   }
-
-  // Everything else: cache first, refresh in background.
-  e.respondWith(
-    caches.match(req).then((cached) => {
-      const net = fetch(req).then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(req, copy)); }
-        return res;
-      }).catch(() => cached);
-      return cached || net;
-    }),
-  );
+  if (STATIC.test(url.pathname)) {
+    e.respondWith(caches.match(req, { ignoreSearch: true }).then((c) => c || fetch(req)));
+    return;
+  }
+  e.respondWith(networkFirst(url.href, url.href));
 });

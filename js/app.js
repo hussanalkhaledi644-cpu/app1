@@ -9,7 +9,7 @@ import {
 } from './exams.js';
 import { writeZip, readZip } from './zip.js';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 // ---------- UI glyphs (simple strokes) ----------
 const g = (d, extra = '') => `<svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/>${extra}</svg>`;
@@ -909,14 +909,23 @@ async function main() {
     }
   });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    // A new version took over: reload so every screen uses the new files together.
+    // Don't interrupt someone typing a note; offer a button instead.
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      if (/^#\/note\//.test(location.hash)) {
+        toast('Update ready', { action: 'Reload', duration: 10000, onAction: () => location.reload() });
+        return;
+      }
+      reloading = true;
+      location.reload();
+    });
     navigator.serviceWorker.register('sw.js').then((reg) => {
-      reg.addEventListener('updatefound', () => {
-        const nw = reg.installing;
-        nw?.addEventListener('statechange', () => {
-          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
-            toast('App updated', { action: 'Reload', duration: 8000, onAction: () => location.reload() });
-          }
-        });
+      // iPhone home-screen apps resume instead of restarting, so check for updates on every return.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') reg.update().catch(() => {});
       });
     }).catch((e) => console.warn('SW failed', e));
   }
