@@ -96,9 +96,15 @@ export function sheet({ title = '', body = '', actions = [], onMount } = {}) {
           <div class="sheet-actions"></div>
         </div>
       </div>`);
+    let closed = false;
     const done = (v) => {
-      wrap.classList.remove('open');
-      setTimeout(() => wrap.remove(), 220);
+      if (closed) return;
+      closed = true;
+      wrap.classList.remove('open', 'settled');
+      setTimeout(() => {
+        wrap.remove();
+        if (!document.querySelector('.sheet-wrap')) document.dispatchEvent(new CustomEvent('sheet', { detail: false }));
+      }, 220);
       resolve(v);
     };
     const bar = wrap.querySelector('.sheet-actions');
@@ -111,9 +117,14 @@ export function sheet({ title = '', body = '', actions = [], onMount } = {}) {
       bar.append(b);
     }
     wrap.querySelector('.sheet-backdrop').onclick = () => done(null);
+    document.dispatchEvent(new CustomEvent('sheet', { detail: true }));
     document.body.append(wrap);
     onMount?.(wrap, done);
-    requestAnimationFrame(() => wrap.classList.add('open'));
+    // Force a style pass so the slide-up always starts, then pin the sheet in place
+    // afterwards in case the animation was starved (e.g. while a big PDF is drawing).
+    void wrap.offsetHeight;
+    wrap.classList.add('open');
+    setTimeout(() => { if (!closed) wrap.classList.add('settled'); }, 320);
   });
 }
 

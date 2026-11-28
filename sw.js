@@ -1,6 +1,6 @@
 // Offline support. App files are served from cache and refreshed in the background;
 // practice-exam files are fetched fresh when online.
-const VERSION = 'medvault-v1';
+const VERSION = 'medvault-v2';
 const SHELL = [
   './',
   'index.html',

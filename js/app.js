@@ -9,7 +9,7 @@ import {
 } from './exams.js';
 import { writeZip, readZip } from './zip.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.1.0';
 
 // ---------- UI glyphs (simple strokes) ----------
 const g = (d, extra = '') => `<svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/>${extra}</svg>`;
@@ -303,9 +303,10 @@ async function itemView(id) {
   if (!item) return notFound();
   const cat = await db.get('categories', item.categoryId);
   const kind = fileKind(item);
+  let viewer = null;
   setChrome({ title: item.title, back: cat ? `#/cat/${cat.id}` : '#/home', tab: cat?.section, tabs: kind.type !== 'pdf', actions: [
     ...(item.kind === 'file' ? [{ label: 'Share', icon: UI.share, onClick: async () => shareOrDownload(await getBlob(id), item.filename) }] : []),
-    { label: 'Options', icon: UI.more, onClick: () => itemMenu(item, cat) },
+    { label: 'Options', icon: UI.more, onClick: () => itemMenu(item, cat, viewer) },
   ] });
 
   if (item.kind === 'note') {
@@ -321,19 +322,22 @@ async function itemView(id) {
   cleanup = () => URL.revokeObjectURL(url);
 
   if (kind.type === 'pdf') {
-    const v = render(`<div class="pdf-bar">
-        <span class="muted small" id="pinfo">Loading…</span>
-        <div><button class="icon-btn" id="zo" aria-label="Zoom out">${UI.zout}</button><button class="icon-btn" id="zi" aria-label="Zoom in">${UI.zin}</button></div>
-      </div><div class="pdf-scroll"><div id="pdf"></div></div>`);
+    const v = render(`<div class="pdf-scroll"><div id="pdf"><p class="muted center pdf-loading">Opening…</p></div></div>
+      <div class="page-pill" id="pill" aria-live="polite"></div>`);
+    const pill = v.querySelector('#pill');
+    let pillTimer;
+    const showPage = (n, total) => {
+      pill.textContent = `${n} / ${total}`;
+      pill.classList.add('show');
+      clearTimeout(pillTimer);
+      pillTimer = setTimeout(() => pill.classList.remove('show'), 1200);
+    };
     try {
       const { mountPdf } = await import('./pdfview.js');
-      const viewer = await mountPdf(v.querySelector('#pdf'), await blob.arrayBuffer(), {
-        onInfo: ({ pages }) => (v.querySelector('#pinfo').textContent = `${pages} page${pages > 1 ? 's' : ''}`),
-      });
+      viewer = await mountPdf(v.querySelector('#pdf'), await blob.arrayBuffer(), { onPage: showPage });
+      showPage(1, viewer.pages);
       const prev = cleanup;
-      cleanup = () => { viewer.destroy(); prev(); };
-      v.querySelector('#zi').onclick = () => viewer.setZoom(viewer.zoom + 0.5);
-      v.querySelector('#zo').onclick = () => viewer.setZoom(viewer.zoom - 0.5);
+      cleanup = () => { clearTimeout(pillTimer); viewer.destroy(); prev(); };
     } catch (e) {
       console.error(e);
       v.querySelector('#pdf').innerHTML = `<iframe class="pdf-frame" src="${url}" title="${esc(item.title)}"></iframe>`;
@@ -356,8 +360,33 @@ async function itemView(id) {
   }
 }
 
-async function itemMenu(item, cat) {
-  const v = await sheet({ title: item.title, actions: [
+async function itemMenu(item, cat, viewer) {
+  const pdfTools = viewer ? `
+    <label class="lbl" for="pg">Go to page</label>
+    <form class="goto" id="gotoForm">
+      <input class="input" id="pg" type="number" inputmode="numeric" min="1" max="${viewer.pages}" placeholder="1–${viewer.pages} (on page ${viewer.current})">
+      <button class="btn primary" type="submit">Go</button>
+    </form>
+    <label class="lbl">Zoom</label>
+    <div class="zoomer">
+      <button class="btn" id="zo" type="button" aria-label="Zoom out">${UI.zout}</button>
+      <span id="zl">${Math.round(viewer.zoom * 100)}%</span>
+      <button class="btn" id="zi" type="button" aria-label="Zoom in">${UI.zin}</button>
+    </div>` : '';
+  const v = await sheet({ title: item.title, body: pdfTools, onMount: viewer && ((w, done) => {
+    const pg = $('#pg', w);
+    $('#gotoForm', w).onsubmit = (e) => {
+      e.preventDefault();
+      const n = parseInt(pg.value, 10);
+      if (!(n >= 1 && n <= viewer.pages)) { toast(`Enter a page from 1 to ${viewer.pages}`); return; }
+      pg.blur();
+      done(null);
+      setTimeout(() => viewer.goTo(n), 240);
+    };
+    const zl = $('#zl', w);
+    $('#zi', w).onclick = () => { zl.textContent = Math.round(viewer.setZoom(viewer.zoom + 0.25) * 100) + '%'; };
+    $('#zo', w).onclick = () => { zl.textContent = Math.round(viewer.setZoom(viewer.zoom - 0.25) * 100) + '%'; };
+  }), actions: [
     { label: 'Rename', value: 'rename', icon: UI.edit },
     { label: 'Move to another subject', value: 'move', icon: UI.move },
     { label: 'Delete', value: 'del', kind: 'danger', icon: UI.trash },
@@ -365,7 +394,7 @@ async function itemMenu(item, cat) {
   ] });
   if (v === 'rename') {
     const t = await promptSheet('Rename', { value: item.title });
-    if (t) { await db.put('items', { ...item, title: t, updated: Date.now() }); itemView(item.id); }
+    if (t) { await db.put("items", { ...item, title: t, updated: Date.now() }); route(); }
   } else if (v === 'move') {
     const cats = (await db.all('categories')).sort((a, b) => a.section.localeCompare(b.section) || a.order - b.order);
     const target = await sheet({
@@ -373,7 +402,7 @@ async function itemMenu(item, cat) {
       body: `<select class="input" id="mv">${Object.entries(SECTIONS).map(([k, s]) => `<optgroup label="${s.name}">${cats.filter((c) => c.section === k).map((c) => `<option value="${c.id}" ${c.id === item.categoryId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</optgroup>`).join('')}</select>`,
       actions: [{ label: 'Move', kind: 'primary', value: (w) => $('#mv', w).value }, { label: 'Cancel', kind: 'ghost', value: null }],
     });
-    if (target && target !== item.categoryId) { await db.put('items', { ...item, categoryId: target }); toast('Moved'); itemView(item.id); }
+    if (target && target !== item.categoryId) { await db.put('items', { ...item, categoryId: target }); toast("Moved"); route(); }
   } else if (v === 'del') {
     if (!(await confirmSheet('Delete?', `"${item.title}" will be removed from this phone.`))) return;
     await db.del('blobs', item.id);
