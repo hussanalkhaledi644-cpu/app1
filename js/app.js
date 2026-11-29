@@ -9,7 +9,7 @@ import {
 } from './exams.js';
 import { writeZip, readZip } from './zip.js';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.3.0';
 
 // ---------- UI glyphs (simple strokes) ----------
 const g = (d, extra = '') => `<svg class="g" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/>${extra}</svg>`;

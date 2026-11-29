@@ -1,7 +1,7 @@
 // Offline support.
 // Online: always fetch the newest app files (so updates arrive in one go, never half old/half new).
 // Offline or very slow network: fall back to the saved copies.
-const VERSION = 'medvault-v3';
+const VERSION = 'medvault-v4';
 const SHELL = [
   './',
   'index.html',
